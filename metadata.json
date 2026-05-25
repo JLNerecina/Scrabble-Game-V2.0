@@ -1,0 +1,6 @@
+{
+  "name": "Scrabble Game",
+  "description": "A fully functional offline Scrabble game with intelligent AI opponent, local persistence database, tile swapping, pass and play, scoring history, and dictionary lookup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
