@@ -22,6 +22,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -39,6 +42,7 @@ import com.example.viewmodel.ScrabbleViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.R
 
 sealed interface Screen {
     object Home : Screen
@@ -143,37 +147,15 @@ fun HomeScreen(
         verticalArrangement = Arrangement.Center
     ) {
         // Visual Header Logo
-        Box(
+        Image(
+            painter = painterResource(id = R.drawable.app_logo),
+            contentDescription = "App Logo",
             modifier = Modifier
-                .size(100.dp)
+                .size(120.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0xFFE6A93C), Color(0xFFB87822))
-                    )
-                )
-                .shadow(8.dp)
-                .border(2.dp, Color(0xFFFFF0CA), RoundedCornerShape(16.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "S",
-                    fontSize = 54.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color(0xFF2C1905),
-                    fontFamily = FontFamily.Serif
-                )
-                Text(
-                    text = "1",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF2C1905),
-                    modifier = Modifier
-                        .offset(x = 18.dp, y = (-4).dp)
-                )
-            }
-        }
+                .shadow(8.dp),
+            contentScale = ContentScale.Crop
+        )
 
         Spacer(modifier = Modifier.height(24.dp))
 
@@ -285,6 +267,7 @@ fun GameScreen(
     modifier: Modifier = Modifier
 ) {
     var selectedRackIndex by remember { mutableStateOf<Int?>(null) }
+    var blankTilePlacementTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var isSwapDialogOpen by remember { mutableStateOf(false) }
     var isQuitConfirmOpen by remember { mutableStateOf(false) }
 
@@ -417,8 +400,12 @@ fun GameScreen(
                                 val selectedIdx = selectedRackIndex
                                 if (selectedIdx != null) {
                                     // User wants to place tile
-                                    viewModel.placeTempTile(selectedIdx, index)
-                                    selectedRackIndex = null
+                                    if (uiState.playerRack[selectedIdx] == ' ') {
+                                        blankTilePlacementTarget = Pair(selectedIdx, index)
+                                    } else {
+                                        viewModel.placeTempTile(selectedIdx, index)
+                                        selectedRackIndex = null
+                                    }
                                 } else if (cell.char != null && !cell.isLocked) {
                                     // User wants to recall tile
                                     viewModel.recallTempTile(index)
@@ -601,6 +588,60 @@ fun GameScreen(
     }
 
     // F. Swap Tiles Dialog Composable
+    if (blankTilePlacementTarget != null) {
+        val target = blankTilePlacementTarget!!
+        AlertDialog(
+            onDismissRequest = { 
+                blankTilePlacementTarget = null 
+                selectedRackIndex = null
+            },
+            title = { Text("Pick a Letter", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text("Choose what letter this blank tile should represent (score is 0):")
+                    Spacer(modifier = Modifier.height(12.dp))
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(6),
+                        modifier = Modifier.fillMaxWidth().height(200.dp)
+                    ) {
+                        items(26) { index ->
+                            val letter = ('A' + index)
+                            Box(
+                                modifier = Modifier
+                                    .padding(4.dp)
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFFE6A93C))
+                                    .border(1.dp, Color(0xFF2C1905), RoundedCornerShape(4.dp))
+                                    .clickable {
+                                        viewModel.placeTempTile(target.first, target.second, letter)
+                                        blankTilePlacementTarget = null
+                                        selectedRackIndex = null
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = letter.toString(),
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF2C1905)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { 
+                    blankTilePlacementTarget = null 
+                    selectedRackIndex = null
+                }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (isSwapDialogOpen) {
         val selectedSwapIndexes = remember { mutableStateListOf<Int>() }
         AlertDialog(
@@ -736,7 +777,7 @@ fun BoardCellComposable(
                 textAlign = TextAlign.Center
             )
             // Show tiny value indicator index in bottom end
-            val letterVal = letterScores[cell.char] ?: 0
+            val letterVal = if (cell.isBlank) 0 else (letterScores[cell.char] ?: 0)
             if (letterVal > 0) {
                 Text(
                     text = letterVal.toString(),

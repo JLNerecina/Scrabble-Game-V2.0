@@ -19,6 +19,7 @@ data class BoardCell(
     val col: Int,
     val char: Char? = null,
     val isLocked: Boolean = false, // True if permanently submitted
+    val isBlank: Boolean = false, // True if the tile placed is a blank tile representing another char
     val bonusType: BonusType = BonusType.NONE
 )
 

@@ -44,7 +44,7 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
     private val boardCells = MutableList(225) { index ->
         val r = index / 15
         val c = index % 15
-        BoardCell(r, c, null, false, getBonusType(r, c))
+        BoardCell(r, c, null, false, false, getBonusType(r, c))
     }
     
     private val playerRack = mutableListOf<Char>()
@@ -128,7 +128,7 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
         boardCells.forEachIndexed { index, _ ->
             val r = index / 15
             val c = index % 15
-            boardCells[index] = BoardCell(r, c, null, false, getBonusType(r, c))
+            boardCells[index] = BoardCell(r, c, null, false, false, getBonusType(r, c))
         }
 
         playerRack.clear()
@@ -162,7 +162,7 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
         val displayBoard = boardCells.mapIndexed { index, cell ->
             val temp = tempPlacements[index]
             if (temp != null) {
-                cell.copy(char = temp.char, isLocked = false)
+                cell.copy(char = temp.char, isLocked = false, isBlank = temp.isBlankRepresenting != null)
             } else {
                 cell
             }
@@ -400,7 +400,7 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
 
         // Lock temporary tiles into the board permanantly
         placements.forEach { (index, placement) ->
-            boardCells[index] = boardCells[index].copy(char = placement.char, isLocked = true)
+            boardCells[index] = boardCells[index].copy(char = placement.char, isLocked = true, isBlank = placement.isBlankRepresenting != null)
         }
         tempPlacements.clear()
         
@@ -537,8 +537,10 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
             var wordMultiplier = 1
             
             formed.cells.forEach { cellIdx ->
-                val char = temp[cellIdx]?.char ?: boardCells[cellIdx].char ?: ' '
-                val baseLetterVal = letterScores[char] ?: 0
+                val tempPlacement = temp[cellIdx]
+                val char = tempPlacement?.char ?: boardCells[cellIdx].char ?: ' '
+                val isBlankTile = tempPlacement?.isBlankRepresenting != null || boardCells[cellIdx].isBlank
+                val baseLetterVal = if (isBlankTile) 0 else (letterScores[char] ?: 0)
                 val cell = boardCells[cellIdx]
 
                 // Apply premium bonuses ONLY for newly placed tiles (present in temp)
@@ -601,8 +603,8 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
             withContext(Dispatchers.Main) {
                 if (aiMove != null) {
                     // Commit optimal AI word
-                    aiMove.placements.forEach { (index, char) ->
-                        boardCells[index] = boardCells[index].copy(char = char, isLocked = true)
+                    aiMove.placements.forEach { (index, placement) ->
+                        boardCells[index] = boardCells[index].copy(char = placement.char, isLocked = true, isBlank = placement.isBlankRepresenting != null)
                     }
 
                     // Remove used tiles from AI rack
@@ -652,7 +654,7 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
     // Class to represent computed optimal AI placement options
     private data class AiOptimalMove(
         val word: String,
-        val placements: Map<Int, Char>,
+        val placements: Map<Int, TempPlacement>,
         val lettersUsedFromRack: List<Char>,
         val score: Int
     )
@@ -665,44 +667,63 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
     ): AiOptimalMove? {
         val possibleMoves = mutableListOf<AiOptimalMove>()
         
-        // Optimize dictionary candidate searching: Filter words matchable by length and letters in rack
         val rackLetters = aiRack.toMutableList()
-        val hasBlank = rackLetters.contains(' ')
+        val rackCounts = IntArray(27)
+        for (c in rackLetters) {
+            if (c == ' ') rackCounts[26]++ else rackCounts[c - 'A']++
+        }
 
-        // 1. Gather all active anchor cells on the board (already locked spaces)
+        val dictUpper = dictionary.map { it.uppercase() }
         val anchorCells = boardCells.filter { it.char != null }
 
         if (anchorCells.isEmpty()) {
-            // Board is empty (for example if the player passed on the very first turn)
-            // AI plays starting at (7,7)
-            val centerIndex = 7 * 15 + 7
-            dictionary.forEach { word ->
-                if (canSpellWordWithRack(word.uppercase(), rackLetters, hasBlank)) {
-                    val len = word.length
+            for (wordUpper in dictUpper) {
+                var blanks = rackCounts[26]
+                val neededCounts = IntArray(26)
+                for (i in 0 until wordUpper.length) {
+                    neededCounts[wordUpper[i] - 'A']++
+                }
+                var canSpell = true
+                for (i in 0 until 26) {
+                    val diff = neededCounts[i] - rackCounts[i]
+                    if (diff > 0) {
+                        blanks -= diff
+                        if (blanks < 0) { canSpell = false; break; }
+                    }
+                }
+                
+                if (canSpell) {
+                    val len = wordUpper.length
                     if (len in 2..7) {
                         for (startC in (7 - len + 1)..7) {
                             if (startC >= 0 && startC + len <= 15) {
                                 val tempPlacementsMap = mutableMapOf<Int, TempPlacement>()
-                                for (i in word.indices) {
+                                val tempRack = rackCounts.clone()
+                                var tempBlanks = rackCounts[26]
+                                for (i in 0 until len) {
                                     val cellC = startC + i
                                     val cellIndex = 7 * 15 + cellC
-                                    val letter = word[i].uppercaseChar()
-                                    val isBlankUsed = !rackLetters.contains(letter) && hasBlank
+                                    val letter = wordUpper[i]
+                                    val isBlankUsed = tempRack[letter - 'A'] <= 0
+                                    if (!isBlankUsed) {
+                                        tempRack[letter - 'A']--
+                                    } else {
+                                        tempBlanks--
+                                    }
                                     tempPlacementsMap[cellIndex] = TempPlacement(
                                         char = letter,
                                         isBlankRepresenting = if (isBlankUsed) letter else null
                                     )
                                 }
                                 
-                                val temp = tempPlacementsMap.mapValues { it.value }
-                                val formed = collectAllFormedWords(boardCells, temp, isHorizontal = true, constIdx = 7, minVarIdx = startC, maxVarIdx = startC + len - 1, isFirstMove)
+                                val formed = collectAllFormedWords(boardCells, tempPlacementsMap, true, 7, startC, startC + len - 1, isFirstMove)
                                 if (formed.isNotEmpty() && formed.all { dictionary.contains(it.word.lowercase()) }) {
-                                    val score = calculateScore(boardCells, temp, formed)
-                                    val usedFromRack = computeRackLettersUsed(word.uppercase(), rackLetters)
+                                    val score = calculateScore(boardCells, tempPlacementsMap, formed)
+                                    val usedFromRack = computeRackLettersUsed(wordUpper, rackLetters)
                                     possibleMoves.add(
                                         AiOptimalMove(
-                                            word = word,
-                                            placements = temp.mapValues { it.value.char },
+                                            word = wordUpper,
+                                            placements = tempPlacementsMap.toMap(),
                                             lettersUsedFromRack = usedFromRack,
                                             score = score
                                         )
@@ -714,73 +735,104 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         } else {
-            // Find moves intersecting already placed words
-            anchorCells.forEach { anchor ->
+            for (anchor in anchorCells) {
                 val anchorR = anchor.row
                 val anchorC = anchor.col
                 val anchorChar = anchor.char!!
 
-                dictionary.forEach { word ->
-                    val wordUpper = word.uppercase()
-                    if (wordUpper.contains(anchorChar)) {
-                        val wordCharIndices = wordUpper.mapIndexed { idx, char -> if (char == anchorChar) idx else -1 }.filter { it != -1 }
+                for (wordUpper in dictUpper) {
+                    var idx = -1
+                    while (true) {
+                        idx = wordUpper.indexOf(anchorChar, idx + 1)
+                        if (idx == -1) break
+                        val intersectionIndex = idx
                         
-                        wordCharIndices.forEach { intersectionIndex ->
-                            // Try both Horizontal & Vertical placement alignments
-                            val alignments = listOf(true, false)
-                            alignments.forEach { isHorizontal ->
-                                val startR = if (isHorizontal) anchorR else anchorR - intersectionIndex
-                                val startC = if (isHorizontal) anchorC - intersectionIndex else anchorC
-                                val len = wordUpper.length
+                        val alignments = listOf(true, false)
+                        for (isHorizontal in alignments) {
+                            val startR = if (isHorizontal) anchorR else anchorR - intersectionIndex
+                            val startC = if (isHorizontal) anchorC - intersectionIndex else anchorC
+                            val len = wordUpper.length
 
-                                if (startR in 0..14 && startC in 0..14 &&
-                                    (isHorizontal && startC + len <= 15 || !isHorizontal && startR + len <= 15)
-                                ) {
-                                    val tempMap = mutableMapOf<Int, TempPlacement>()
-                                    var isValidPlacement = true
-                                    val tileLettersNeeded = mutableListOf<Char>()
+                            if (startR in 0..14 && startC in 0..14 &&
+                                (isHorizontal && startC + len <= 15 || !isHorizontal && startR + len <= 15)
+                            ) {
+                                var isValidPlacement = true
+                                var newTilesCount = 0
+                                val neededCounts = IntArray(26)
+                                
+                                for (i in 0 until len) {
+                                    val currentR = if (isHorizontal) startR else startR + i
+                                    val currentC = if (isHorizontal) startC + i else startC
+                                    val cellIdx = currentR * 15 + currentC
+                                    val existingChar = boardCells[cellIdx].char
+                                    val wordChar = wordUpper[i]
 
-                                    for (i in 0 until len) {
-                                        val currentR = if (isHorizontal) startR else startR + i
-                                        val currentC = if (isHorizontal) startC + i else startC
-                                        val cellIdx = currentR * 15 + currentC
-                                        val existingChar = boardCells[cellIdx].char
-                                        val wordChar = wordUpper[i]
+                                    if (existingChar != null) {
+                                        if (existingChar != wordChar) {
+                                            isValidPlacement = false
+                                            break
+                                        }
+                                    } else {
+                                        newTilesCount++
+                                        neededCounts[wordChar - 'A']++
+                                    }
+                                }
 
-                                        if (existingChar != null) {
-                                            if (existingChar != wordChar) {
-                                                isValidPlacement = false
-                                                break
-                                            }
-                                        } else {
-                                            tileLettersNeeded.add(wordChar)
-                                            val isBlankUsed = !rackLetters.contains(wordChar) && hasBlank
-                                            tempMap[cellIdx] = TempPlacement(
-                                                char = wordChar,
-                                                isBlankRepresenting = if (isBlankUsed) wordChar else null
-                                            )
+                                if (isValidPlacement && newTilesCount > 0) {
+                                    var blanks = rackCounts[26]
+                                    var canSpell = true
+                                    for (i in 0 until 26) {
+                                        val diff = neededCounts[i] - rackCounts[i]
+                                        if (diff > 0) {
+                                            blanks -= diff
+                                            if (blanks < 0) { canSpell = false; break; }
                                         }
                                     }
 
-                                    // Must place at least one new tile!
-                                    if (isValidPlacement && tileLettersNeeded.isNotEmpty() &&
-                                        canSpellListWithRack(tileLettersNeeded, rackLetters, hasBlank)
-                                    ) {
+                                    if (canSpell) {
+                                        val tempMap = mutableMapOf<Int, TempPlacement>()
+                                        val tileLettersForUsed = StringBuilder()
+                                        
+                                        var tempBlanks = rackCounts[26]
+                                        val tempRack = rackCounts.clone()
+                                        
+                                        for (i in 0 until len) {
+                                            val currentR = if (isHorizontal) startR else startR + i
+                                            val currentC = if (isHorizontal) startC + i else startC
+                                            val cellIdx = currentR * 15 + currentC
+                                            val existingChar = boardCells[cellIdx].char
+                                            val wordChar = wordUpper[i]
+                                            
+                                            if (existingChar == null) {
+                                                val isBlankUsed = tempRack[wordChar - 'A'] <= 0
+                                                if (!isBlankUsed) {
+                                                    tempRack[wordChar - 'A']--
+                                                } else {
+                                                    tempBlanks--
+                                                }
+                                                
+                                                tileLettersForUsed.append(wordChar)
+                                                tempMap[cellIdx] = TempPlacement(
+                                                    char = wordChar,
+                                                    isBlankRepresenting = if (isBlankUsed) wordChar else null
+                                                )
+                                            }
+                                        }
+                                        
                                         val minVar = if (isHorizontal) startC else startR
                                         val maxVar = minVar + len - 1
                                         val constIdx = if (isHorizontal) startR else startC
                                         
-                                        val temp = tempMap.mapValues { it.value }
-                                        val formed = collectAllFormedWords(boardCells, temp, isHorizontal, constIdx, minVar, maxVar, isFirstMove)
+                                        val formed = collectAllFormedWords(boardCells, tempMap, isHorizontal, constIdx, minVar, maxVar, isFirstMove)
                                         
-                                        // Verify if all formed intersecting words are valid in the dictionary
                                         if (formed.isNotEmpty() && formed.all { dictionary.contains(it.word.lowercase()) }) {
-                                            val score = calculateScore(boardCells, temp, formed)
-                                            val usedFromRack = computeRackLettersUsed(tileLettersNeeded.joinToString(""), rackLetters)
+                                            val score = calculateScore(boardCells, tempMap, formed)
+                                            val usedFromRack = computeRackLettersUsed(tileLettersForUsed.toString(), rackLetters)
+                                            
                                             possibleMoves.add(
                                                 AiOptimalMove(
                                                     word = wordUpper,
-                                                    placements = temp.mapValues { it.value.char },
+                                                    placements = tempMap.toMap(),
                                                     lettersUsedFromRack = usedFromRack,
                                                     score = score
                                                 )
@@ -795,26 +847,7 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        // Return highest scoring move
         return possibleMoves.maxByOrNull { it.score }
-    }
-
-    private fun canSpellWordWithRack(word: String, rack: List<Char>, hasBlank: Boolean): Boolean {
-        return canSpellListWithRack(word.toList(), rack, hasBlank)
-    }
-
-    private fun canSpellListWithRack(lettersNeeded: List<Char>, rack: List<Char>, hasBlank: Boolean): Boolean {
-        val tempRack = rack.toMutableList()
-        lettersNeeded.forEach { char ->
-            if (tempRack.contains(char)) {
-                tempRack.remove(char)
-            } else if (hasBlank && tempRack.contains(' ')) {
-                tempRack.remove(' ') // Use blank tile
-            } else {
-                return false
-            }
-        }
-        return true
     }
 
     private fun computeRackLettersUsed(charsNeeded: String, rack: List<Char>): List<Char> {
@@ -872,7 +905,11 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             // Serialize grid state into simple comma-separated string format
             val boardState = boardCellsSnapshot.map { cell -> cell.char ?: '.' }.joinToString(",")
-            val boardPlaced = boardCellsSnapshot.map { cell -> if (cell.isLocked) '1' else '0' }.joinToString(",")
+            val boardPlaced = boardCellsSnapshot.map { cell -> 
+                if (cell.isLocked) {
+                    if (cell.isBlank) '2' else '1'
+                } else '0' 
+            }.joinToString(",")
             val pRack = playerRackSnapshot.joinToString(",")
             val aRack = aiRackSnapshot.joinToString(",")
             val bag = tileBagSnapshot.joinToString(",")
@@ -922,10 +959,12 @@ class ScrabbleViewModel(application: Application) : AndroidViewModel(application
             boardCells.forEachIndexed { i, _ ->
                 val charChar = cellsList[i][0]
                 val charOpt = if (charChar == '.') null else charChar
-                val isLocked = placementList[i][0] == '1'
+                val lockedChar = placementList[i][0]
+                val isLocked = lockedChar == '1' || lockedChar == '2'
+                val isBlank = lockedChar == '2'
                 val r = i / 15
                 val c = i % 15
-                boardCells[i] = BoardCell(r, c, charOpt, isLocked, getBonusType(r, c))
+                boardCells[i] = BoardCell(r, c, charOpt, isLocked, isBlank, getBonusType(r, c))
             }
 
             updateUiState()
